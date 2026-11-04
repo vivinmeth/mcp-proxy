@@ -180,7 +180,9 @@ fallback, so an existing registration keeps working.)
 - `panicIfInvalid` (bool): If true, startup fails when a client cannot initialize.
 - `pingInterval` (duration string, default `"30s"`): how often the connection is probed
   to keep it alive and to notice it died. This is how quickly `/_readyz` turns
-  `degraded` after a downstream goes away.
+  `degraded` after a downstream goes away. The same task lists the downstream's
+  tools again every 10 minutes and re-registers them when they changed, so a new
+  `outputSchema` reaches clients without a restart.
 - `logEnabled` (bool): Log requests and events for this client.
 - `authTokens` ([]string): Valid bearer tokens; requests must include `Authorization: <token>`.
 - `toolFilter` (object): Selectively expose tools to the proxy:

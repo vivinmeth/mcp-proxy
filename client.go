@@ -3,6 +3,8 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -71,6 +73,14 @@ type Client struct {
 	mcpServer  *server.MCPServer
 	pingOnce   sync.Once
 
+	// toolsRefreshInterval is how often the ping task lists the downstream's
+	// tools again. toolsFingerprint hashes the set last registered, so a refresh
+	// that finds nothing new leaves the route alone; it and toolsRegistered are
+	// guarded by connectMu.
+	toolsRefreshInterval time.Duration
+	toolsFingerprint     [sha256.Size]byte
+	toolsRegistered      bool
+
 	// progress maps the progress tokens sent downstream back to the client
 	// requests waiting for them. It outlives reconnects, so a token issued on
 	// one transport stays unique on the next.
@@ -122,9 +132,10 @@ func newMCPClient(name string, conf *MCPClientConfigV2) (*Client, error) {
 		return nil, pErr
 	}
 	c := &Client{
-		name:       name,
-		options:    conf.Options,
-		clientConf: clientInfo,
+		name:                 name,
+		options:              conf.Options,
+		clientConf:           clientInfo,
+		toolsRefreshInterval: toolsRefreshDefault,
 	}
 	switch v := clientInfo.(type) {
 	case *StdioMCPClientConfig:
@@ -371,6 +382,28 @@ func (c *Client) reconnect(ctx context.Context) error {
 	return c.connect(ctx, c.clientInfo, c.mcpServer)
 }
 
+// toolsRefreshDefault is how often a mounted downstream's tool list is fetched
+// again. The route serves the descriptors registered at connect, and clients
+// check each tool result against its outputSchema, so a downstream that changes
+// a schema (Firecrawl added conversationId to every result) would otherwise
+// fail every call until the proxy restarted.
+const toolsRefreshDefault = 10 * time.Minute
+
+// refreshTools lists the downstream's tools again and re-registers them when
+// they changed. It holds connectMu, so it never runs alongside a reconnect.
+func (c *Client) refreshTools(ctx context.Context) error {
+	c.connectMu.Lock()
+	defer c.connectMu.Unlock()
+	if c.closed.Load() || c.mcpServer == nil {
+		return nil
+	}
+	catalogCtx, cancel := context.WithTimeout(ctx, catalogTimeout)
+	defer cancel()
+	return c.registerCatalogSafely(func() error {
+		return c.addToolsToServer(catalogCtx, c.mcpServer)
+	})
+}
+
 // withRequestTimeout bounds ctx by the configured per-request timeout when one
 // is set (stdio only), so every forwarded method - not just tool calls - can
 // abandon a stalled request instead of occupying the single shared channel.
@@ -614,6 +647,8 @@ func isTransportFailure(err error) bool {
 func (c *Client) startPingTask(ctx context.Context) {
 	ticker := time.NewTicker(c.options.pingInterval())
 	defer ticker.Stop()
+	refresh := time.NewTicker(c.toolsRefreshInterval)
+	defer refresh.Stop()
 
 	autoReconnect := c.options.autoReconnect()
 	failCount := 0
@@ -622,6 +657,12 @@ func (c *Client) startPingTask(ctx context.Context) {
 		case <-ctx.Done():
 			slog.Debug("Context done, stopping ping", "client", c.name)
 			return
+		case <-refresh.C:
+			// Debug only: a broken connection also fails the probe, which
+			// logs it, and the reconnect lists the tools again.
+			if err := c.refreshTools(ctx); err != nil {
+				slog.Debug("Tool list refresh failed", "client", c.name, "err", redactURLCredentials(err))
+			}
 		case <-ticker.C:
 			pingCtx, cancel := context.WithTimeout(ctx, pingTimeout)
 			err := c.probe(pingCtx)
@@ -734,6 +775,7 @@ func (c *Client) addToolsToServer(ctx context.Context, mcpServer *server.MCPServ
 	// longer exposes registered after a reconnect (e.g. it was restarted on a
 	// smaller tool set). SetTools replaces, which drops the vanished entries.
 	tools := make([]server.ServerTool, 0)
+	descriptors := make([]mcp.Tool, 0)
 	for {
 		listed, err := cl.ListTools(ctx, toolsRequest)
 		if err != nil {
@@ -758,6 +800,7 @@ func (c *Client) addToolsToServer(ctx context.Context, mcpServer *server.MCPServ
 			// whose result can never be read or cancelled. Drop the
 			// downstream-supplied execution metadata before republishing.
 			tool.Execution = nil
+			descriptors = append(descriptors, tool)
 			toolName := tool.Name
 			tools = append(tools, server.ServerTool{Tool: tool, Handler: func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 				result, err := c.callTool(ctx, request)
@@ -774,7 +817,18 @@ func (c *Client) addToolsToServer(ctx context.Context, mcpServer *server.MCPServ
 		}
 		toolsRequest.Params.Cursor = listed.NextCursor
 	}
+	// encoding/json sorts map keys, so the same descriptors give the same hash.
+	raw, err := json.Marshal(descriptors)
+	fingerprint := sha256.Sum256(raw)
+	if err == nil && c.toolsRegistered && fingerprint == c.toolsFingerprint {
+		return nil
+	}
 	mcpServer.SetTools(tools...)
+	if c.toolsRegistered {
+		slog.Info("Downstream tool list changed, re-registered it", "client", c.name, "count", len(tools))
+	}
+	c.toolsFingerprint = fingerprint
+	c.toolsRegistered = err == nil
 
 	return nil
 }

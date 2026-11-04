@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -431,6 +432,13 @@ func serverToolNames(t *testing.T, mcpServer *server.MCPServer) []string {
 // key order this is meant to inspect.
 func serverToolInputSchema(t *testing.T, mcpServer *server.MCPServer, toolName string) string {
 	t.Helper()
+	return serverToolField(t, mcpServer, toolName, "inputSchema")
+}
+
+// serverToolField reads back one raw field of a tool the proxy-side server
+// serves, or "" when the tool has no such field.
+func serverToolField(t *testing.T, mcpServer *server.MCPServer, toolName, field string) string {
+	t.Helper()
 
 	resp := mcpServer.HandleMessage(context.Background(), []byte(`{
 		"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}
@@ -441,18 +449,15 @@ func serverToolInputSchema(t *testing.T, mcpServer *server.MCPServer, toolName s
 	}
 	var decoded struct {
 		Result struct {
-			Tools []struct {
-				Name        string          `json:"name"`
-				InputSchema json.RawMessage `json:"inputSchema"`
-			} `json:"tools"`
+			Tools []map[string]json.RawMessage `json:"tools"`
 		} `json:"result"`
 	}
 	if err := json.Unmarshal(raw, &decoded); err != nil {
 		t.Fatalf("unmarshal tools/list response: %v", err)
 	}
 	for _, tool := range decoded.Result.Tools {
-		if tool.Name == toolName {
-			return string(tool.InputSchema)
+		if string(tool["name"]) == strconv.Quote(toolName) {
+			return string(tool[field])
 		}
 	}
 	t.Fatalf("tool %q not registered on proxy server", toolName)
@@ -546,6 +551,91 @@ func TestCatalogRegistrationPreservesInputSchemaPropertyOrder(t *testing.T) {
 	}
 	if zeta > alpha {
 		t.Errorf("inputSchema property order was normalised: %s", schema)
+	}
+}
+
+// Regression for the gateway serving tool descriptors cached at startup: when
+// Firecrawl added conversationId to its results and its outputSchema, the route
+// kept the old schema, which forbids extra properties, so clients rejected every
+// result. A refresh must pick up the new descriptor.
+const (
+	staleSchemaTool = `[{"name":"search","inputSchema":{"type":"object"},"outputSchema":{"type":"object","properties":{"data":{}},"additionalProperties":false}}]`
+	freshSchemaTool = `[{"name":"search","inputSchema":{"type":"object"},"outputSchema":{"type":"object","properties":{"data":{},"conversationId":{"type":"string"}},"additionalProperties":false}}]`
+)
+
+func TestRefreshToolsPicksUpChangedOutputSchema(t *testing.T) {
+	t.Parallel()
+
+	downstream := newRawDownstream(t)
+	downstream.setRawTools(staleSchemaTool)
+
+	mcpClient, err := newMCPClient("test", &MCPClientConfigV2{
+		TransportType: MCPClientTypeStreamable,
+		URL:           downstream.url,
+		Options:       &OptionsV2{},
+	})
+	if err != nil {
+		t.Fatalf("newMCPClient: %v", err)
+	}
+	defer func() { _ = mcpClient.Close() }()
+
+	proxyServer := newProxyServerForTest(t)
+	ctx := t.Context()
+	if err := mcpClient.addToMCPServer(ctx, mcp.Implementation{Name: "test"}, proxyServer); err != nil {
+		t.Fatalf("addToMCPServer: %v", err)
+	}
+	if schema := serverToolField(t, proxyServer, "search", "outputSchema"); strings.Contains(schema, "conversationId") {
+		t.Fatalf("initial outputSchema already has conversationId: %s", schema)
+	}
+
+	// Unchanged: the refresh lists the tools and keeps the registered set.
+	if err := mcpClient.refreshTools(ctx); err != nil {
+		t.Fatalf("refreshTools (unchanged): %v", err)
+	}
+	if schema := serverToolField(t, proxyServer, "search", "outputSchema"); strings.Contains(schema, "conversationId") {
+		t.Fatalf("outputSchema changed without a downstream change: %s", schema)
+	}
+
+	downstream.setRawTools(freshSchemaTool)
+	if err := mcpClient.refreshTools(ctx); err != nil {
+		t.Fatalf("refreshTools: %v", err)
+	}
+	if schema := serverToolField(t, proxyServer, "search", "outputSchema"); !strings.Contains(schema, "conversationId") {
+		t.Errorf("outputSchema after refresh = %s, want conversationId", schema)
+	}
+}
+
+// The refresh has to happen on its own: nobody restarts the proxy when a
+// downstream changes its tools.
+func TestPingTaskRefreshesTools(t *testing.T) {
+	t.Parallel()
+
+	downstream := newRawDownstream(t)
+	downstream.setRawTools(staleSchemaTool)
+
+	mcpClient, err := newMCPClient("test", &MCPClientConfigV2{
+		TransportType: MCPClientTypeStreamable,
+		URL:           downstream.url,
+		Options:       &OptionsV2{},
+	})
+	if err != nil {
+		t.Fatalf("newMCPClient: %v", err)
+	}
+	defer func() { _ = mcpClient.Close() }()
+	mcpClient.toolsRefreshInterval = 20 * time.Millisecond
+
+	proxyServer := newProxyServerForTest(t)
+	if err := mcpClient.addToMCPServer(t.Context(), mcp.Implementation{Name: "test"}, proxyServer); err != nil {
+		t.Fatalf("addToMCPServer: %v", err)
+	}
+	downstream.setRawTools(freshSchemaTool)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(serverToolField(t, proxyServer, "search", "outputSchema"), "conversationId") {
+		if time.Now().After(deadline) {
+			t.Fatal("ping task never refreshed the tool list")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
