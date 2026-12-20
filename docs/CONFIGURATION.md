@@ -163,7 +163,8 @@ as the OAuth client on the downstream connection:
 - `tokenKey` (optional): servers with the same key share one token file,
   `<user config dir>/mcp-proxy/oauth/<key>@shared-token.json`, so one
   `-authorize` run signs them all in (one Google account behind its Gmail,
-  Drive and Calendar servers, say). Requires `clientId`. Give every server
+  Drive and Calendar servers, say). Requires `clientId`. The key must be 1 to
+  128 of `[A-Za-z0-9._-]`, not `.` or `..`, and not start with `server-`. Give every server
   that shares a key the same `scopes`: the login grants what its authorize
   run asked for.
 

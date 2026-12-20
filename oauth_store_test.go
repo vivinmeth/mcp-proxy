@@ -189,3 +189,27 @@ func TestSharedTokenKeyOneLoginServesEveryServer(t *testing.T) {
 		t.Fatalf("unshared server got err %v, want ErrNoToken", err)
 	}
 }
+
+func TestOAuthTokenKeyRefusesNamesThatHash(t *testing.T) {
+	isolateUserConfigDir(t)
+
+	// "google/account" would hash to "server-<hex>", which is also a valid
+	// literal key: both would share one file. Neither form is accepted.
+	hashed, err := oauthStorageName("google/account")
+	if err != nil {
+		t.Fatalf("oauthStorageName: %v", err)
+	}
+	for _, key := range []string{"google/account", hashed, ".", "..", strings.Repeat("a", 129), "a b"} {
+		if _, err := oauthTokenPathFor("x", &OAuthClientConfig{ClientID: "id", TokenKey: key}); err == nil {
+			t.Errorf("tokenKey %q: got a path, want an error", key)
+		}
+		if err := validateOAuthTokenKey(key); err == nil {
+			t.Errorf("validateOAuthTokenKey(%q) = nil, want an error", key)
+		}
+	}
+	for _, key := range []string{"google-surkyl", "a", "A.b_c-1", strings.Repeat("a", 128)} {
+		if err := validateOAuthTokenKey(key); err != nil {
+			t.Errorf("validateOAuthTokenKey(%q) = %v, want nil", key, err)
+		}
+	}
+}

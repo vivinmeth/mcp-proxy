@@ -482,8 +482,8 @@ func validateConfig(config *Config) error {
 				if serverConfig.OAuth.ClientID == "" {
 					return fmt.Errorf("%s.oauth.tokenKey requires clientId", field)
 				}
-				if _, err := oauthStorageName(serverConfig.OAuth.TokenKey); err != nil {
-					return fmt.Errorf("%s.oauth.tokenKey: %w", field, err)
+				if err := validateOAuthTokenKey(serverConfig.OAuth.TokenKey); err != nil {
+					return fmt.Errorf("%s.oauth: %w", field, err)
 				}
 			}
 			redirectURI := serverConfig.OAuth.RedirectURI

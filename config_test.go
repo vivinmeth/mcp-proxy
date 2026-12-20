@@ -133,6 +133,13 @@ func TestValidateConfig(t *testing.T) {
 				Options: &OptionsV2{},
 			}
 		}, wantErr: "tokenKey requires clientId"},
+		{name: "token key that would hash", mutate: func(c *Config) {
+			c.McpServers["stdio"] = &MCPClientConfigV2{
+				URL:     "https://example.com/mcp",
+				OAuth:   &OAuthClientConfig{ClientID: "id", TokenKey: "google/account"},
+				Options: &OptionsV2{},
+			}
+		}, wantErr: "tokenKey"},
 	}
 
 	for _, tt := range tests {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/mark3labs/mcp-go/client/transport"
@@ -62,11 +63,21 @@ func oauthTokenPathFor(serverName string, conf *OAuthClientConfig) (string, erro
 	if err != nil {
 		return "", fmt.Errorf("failed to determine user config dir: %w", err)
 	}
-	storageName, err := oauthStorageName(conf.TokenKey)
-	if err != nil {
+	if err := validateOAuthTokenKey(conf.TokenKey); err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, "mcp-proxy", "oauth", storageName+oauthSharedTokenStorageSuffix), nil
+	return filepath.Join(dir, "mcp-proxy", "oauth", conf.TokenKey+oauthSharedTokenStorageSuffix), nil
+}
+
+// validateOAuthTokenKey accepts only keys oauthStorageName would keep as they
+// are. Hashing an unsafe key, as server names are, would let it collide with
+// a literal key spelled like its hash ("server-<hex>"), and two account groups
+// would then share one token file.
+func validateOAuthTokenKey(key string) error {
+	if name, err := oauthStorageName(key); err != nil || name != key || strings.HasPrefix(key, "server-") {
+		return fmt.Errorf("tokenKey %q must be 1 to 128 of [A-Za-z0-9._-], not \".\" or \"..\", and not start with \"server-\"", key)
+	}
+	return nil
 }
 
 // oauthTokenPath returns the on-disk path for a server's token file,
