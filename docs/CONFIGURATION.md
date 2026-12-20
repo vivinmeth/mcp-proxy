@@ -157,7 +157,15 @@ as the OAuth client on the downstream connection:
   RFC 8414 location. If servers connected via `oauth` fail discovery,
   check `<issuer>/.well-known/oauth-authorization-server` vs.
   `<scheme>://<host>/.well-known/oauth-authorization-server<path>` by hand
-  and set this field to whichever one responds.
+  and set this field to whichever one responds. Setting it also means no
+  RFC 8707 `resource` parameter is sent, since that comes only from
+  protected-resource discovery.
+- `tokenKey` (optional): servers with the same key share one token file,
+  `<user config dir>/mcp-proxy/oauth/<key>@shared-token.json`, so one
+  `-authorize` run signs them all in (one Google account behind its Gmail,
+  Drive and Calendar servers, say). Requires `clientId`. Give every server
+  that shares a key the same `scopes`: the login grants what its authorize
+  run asked for.
 
 Tokens are persisted to `<user config dir>/mcp-proxy/oauth/<server>.json`
 (e.g. `~/.config/mcp-proxy/oauth/notion.json` on Linux) and refreshed

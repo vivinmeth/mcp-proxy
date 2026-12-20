@@ -126,6 +126,13 @@ func TestValidateConfig(t *testing.T) {
 				Options: &OptionsV2{},
 			}
 		}, wantErr: "clientSecret requires clientId"},
+		{name: "token key without client ID", mutate: func(c *Config) {
+			c.McpServers["stdio"] = &MCPClientConfigV2{
+				URL:     "https://example.com/mcp",
+				OAuth:   &OAuthClientConfig{TokenKey: "google-surkyl"},
+				Options: &OptionsV2{},
+			}
+		}, wantErr: "tokenKey requires clientId"},
 	}
 
 	for _, tt := range tests {

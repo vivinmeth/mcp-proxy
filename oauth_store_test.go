@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mark3labs/mcp-go/client/transport"
 )
@@ -109,5 +110,82 @@ func TestFileTokenStoreHonorsCanceledContext(t *testing.T) {
 	}
 	if err := store.SaveToken(ctx, &transport.Token{AccessToken: "token"}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("SaveToken error = %v, want context.Canceled", err)
+	}
+}
+
+func TestOAuthTokenPathForSharedKey(t *testing.T) {
+	isolateUserConfigDir(t)
+
+	own, err := oauthTokenPath("gmail-surkyl")
+	if err != nil {
+		t.Fatalf("oauthTokenPath: %v", err)
+	}
+	for _, conf := range []*OAuthClientConfig{nil, {}, {ClientID: "id"}} {
+		got, err := oauthTokenPathFor("gmail-surkyl", conf)
+		if err != nil || got != own {
+			t.Fatalf("no tokenKey: got %q, %v; want the server's own %q", got, err, own)
+		}
+	}
+
+	shared := &OAuthClientConfig{ClientID: "id", TokenKey: "google-surkyl"}
+	a, err := oauthTokenPathFor("gmail-surkyl", shared)
+	if err != nil {
+		t.Fatalf("oauthTokenPathFor: %v", err)
+	}
+	b, err := oauthTokenPathFor("drive-surkyl", shared)
+	if err != nil {
+		t.Fatalf("oauthTokenPathFor: %v", err)
+	}
+	if a != b {
+		t.Fatalf("servers sharing a tokenKey got different files: %q, %q", a, b)
+	}
+	if a == own {
+		t.Fatalf("shared file %q is the server's own token file", a)
+	}
+
+	// No server name, and no other key, can reach the shared file: not a
+	// server named after the key, and not that server's client file.
+	keyServer, _ := oauthTokenPath("google-surkyl")
+	keyClient, _ := oauthClientPath("google-surkyl")
+	other, _ := oauthTokenPathFor("x", &OAuthClientConfig{ClientID: "id", TokenKey: "google-iam"})
+	for _, p := range []string{keyServer, keyClient, other} {
+		if p == a {
+			t.Fatalf("shared token file %q collides with %q", a, p)
+		}
+	}
+}
+
+func TestSharedTokenKeyOneLoginServesEveryServer(t *testing.T) {
+	isolateUserConfigDir(t)
+
+	shared := &OAuthClientConfig{ClientID: "id", ClientSecret: "secret", TokenKey: "google-surkyl"}
+	gmail, err := buildOAuthConfig("gmail-surkyl", shared)
+	if err != nil {
+		t.Fatalf("buildOAuthConfig: %v", err)
+	}
+	drive, err := buildOAuthConfig("drive-surkyl", shared)
+	if err != nil {
+		t.Fatalf("buildOAuthConfig: %v", err)
+	}
+	ctx := context.Background()
+	token := &transport.Token{AccessToken: "a", RefreshToken: "r", TokenType: "Bearer", ExpiresAt: time.Now().Add(time.Hour)}
+	if err := gmail.TokenStore.SaveToken(ctx, token); err != nil {
+		t.Fatalf("SaveToken: %v", err)
+	}
+	got, err := drive.TokenStore.GetToken(ctx)
+	if err != nil {
+		t.Fatalf("drive GetToken after gmail's login: %v", err)
+	}
+	if got.RefreshToken != "r" || got.AccessToken != "a" {
+		t.Fatalf("drive read a different token: %+v", got)
+	}
+
+	// A server without the key still has no token.
+	alone, err := buildOAuthConfig("calendar-iam", &OAuthClientConfig{ClientID: "id"})
+	if err != nil {
+		t.Fatalf("buildOAuthConfig: %v", err)
+	}
+	if _, err := alone.TokenStore.GetToken(ctx); !errors.Is(err, transport.ErrNoToken) {
+		t.Fatalf("unshared server got err %v, want ErrNoToken", err)
 	}
 }

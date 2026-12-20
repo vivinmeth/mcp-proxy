@@ -123,7 +123,7 @@ func checkServerAuth(name string, conf *MCPClientConfigV2) doctorResult {
 func checkRemoteAuth(res *doctorResult, name string, oauthConf *OAuthClientConfig, headers map[string]string) {
 	if oauthConf != nil {
 		res.auth = "oauth"
-		checkOAuthToken(res, name)
+		checkOAuthToken(res, name, oauthConf)
 		return
 	}
 	if len(headers) == 0 {
@@ -156,8 +156,8 @@ func checkStaticHeaders(res *doctorResult, headers map[string]string) {
 	res.status = "ok (header value present)"
 }
 
-func checkOAuthToken(res *doctorResult, name string) {
-	path, err := oauthTokenPath(name)
+func checkOAuthToken(res *doctorResult, name string, oauthConf *OAuthClientConfig) {
+	path, err := oauthTokenPathFor(name, oauthConf)
 	if err != nil {
 		res.status = fmt.Sprintf("error: %v", err)
 		return

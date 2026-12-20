@@ -32,7 +32,7 @@ import (
 // the provider) - the one-off authorize process's dynamic registration
 // only ever lived in that process's memory otherwise.
 func buildOAuthConfig(serverName string, conf *OAuthClientConfig) (transport.OAuthConfig, error) {
-	tokenPath, err := oauthTokenPath(serverName)
+	tokenPath, err := oauthTokenPathFor(serverName, conf)
 	if err != nil {
 		return transport.OAuthConfig{}, err
 	}

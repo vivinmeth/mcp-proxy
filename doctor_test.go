@@ -185,3 +185,28 @@ func TestDoctorUpdatesAuthStatusAfterTokenRefresh(t *testing.T) {
 		t.Fatalf("expected failed live check, got %+v", res)
 	}
 }
+
+func TestCheckServerAuthSharedTokenKey(t *testing.T) {
+	isolateUserConfigDir(t)
+
+	conf := &MCPClientConfigV2{
+		URL:   "https://mcp.example.com/mcp",
+		OAuth: &OAuthClientConfig{ClientID: "id", TokenKey: "google-surkyl"},
+	}
+	if res := checkServerAuth("drive-surkyl", conf); res.ok {
+		t.Fatalf("no shared token yet should not be ok, got %+v", res)
+	}
+	path, err := oauthTokenPathFor("gmail-surkyl", conf.OAuth)
+	if err != nil {
+		t.Fatalf("oauthTokenPathFor: %v", err)
+	}
+	if err := NewFileTokenStore(path).SaveToken(context.Background(), &transport.Token{
+		AccessToken: "a",
+		ExpiresAt:   time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatalf("SaveToken: %v", err)
+	}
+	if res := checkServerAuth("drive-surkyl", conf); !res.ok {
+		t.Fatalf("drive should see gmail's shared login, got %+v", res)
+	}
+}

@@ -45,6 +45,30 @@ func oauthStorageName(serverName string) (string, error) {
 	return fmt.Sprintf("server-%x", sum[:12]), nil
 }
 
+// oauthSharedTokenStorageSuffix names a token file shared through
+// OAuthClientConfig.TokenKey. Like oauthClientStorageSuffix it contains "@",
+// which no oauthStorageName result can, so a shared token file never collides
+// with a server's own token file, and its distinct tail keeps it apart from
+// "<name>@client.json".
+const oauthSharedTokenStorageSuffix = "@shared-token.json"
+
+// oauthTokenPathFor returns the token file a server reads and writes: the
+// shared file for conf.TokenKey when one is set, else the server's own.
+func oauthTokenPathFor(serverName string, conf *OAuthClientConfig) (string, error) {
+	if conf == nil || conf.TokenKey == "" {
+		return oauthTokenPath(serverName)
+	}
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", fmt.Errorf("failed to determine user config dir: %w", err)
+	}
+	storageName, err := oauthStorageName(conf.TokenKey)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "mcp-proxy", "oauth", storageName+oauthSharedTokenStorageSuffix), nil
+}
+
 // oauthTokenPath returns the on-disk path for a server's token file,
 // rooted under the user's config dir (~/.config/mcp-proxy/oauth on Linux).
 func oauthTokenPath(serverName string) (string, error) {

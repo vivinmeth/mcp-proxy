@@ -98,6 +98,13 @@ type OAuthClientConfig struct {
 	// some providers (e.g. Datadog) only serve it at the RFC 8414
 	// location.
 	AuthServerMetadataURL string `json:"authServerMetadataUrl,omitempty"`
+	// TokenKey, when set, names a token file shared by every server with the
+	// same key, so one login covers them all (one Google account behind its
+	// Gmail, Drive and Calendar servers, say). It requires a static ClientID:
+	// a shared token must come from one client, and dynamically registered
+	// clients are per server. The servers sharing a key should request the
+	// same Scopes, since the one login grants whatever its authorize run asked.
+	TokenKey string `json:"tokenKey,omitempty"`
 }
 
 const defaultOAuthRedirectURI = "http://localhost:8090/oauth/callback"
@@ -470,6 +477,14 @@ func validateConfig(config *Config) error {
 		if serverConfig.OAuth != nil {
 			if serverConfig.OAuth.ClientID == "" && serverConfig.OAuth.ClientSecret != "" {
 				return fmt.Errorf("%s.oauth.clientSecret requires clientId", field)
+			}
+			if serverConfig.OAuth.TokenKey != "" {
+				if serverConfig.OAuth.ClientID == "" {
+					return fmt.Errorf("%s.oauth.tokenKey requires clientId", field)
+				}
+				if _, err := oauthStorageName(serverConfig.OAuth.TokenKey); err != nil {
+					return fmt.Errorf("%s.oauth.tokenKey: %w", field, err)
+				}
 			}
 			redirectURI := serverConfig.OAuth.RedirectURI
 			if redirectURI == "" {
